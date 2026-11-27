@@ -6,7 +6,28 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Standalone `pyc_to_bytecode.py` for known CPython 2.7 and 3.0–3.15 formats,
+  including text, JSON and raw bytecode output without a target interpreter.
+- A shared source back end for CPython 3.5–3.8, with native fixtures that can
+  be replayed without installing historical interpreters.
+- `python -m tests.run --portable-only` to run reader, CLI and archived legacy
+  regressions without scanning for embedded interpreters.
+
+### Changed
+
+- `dis`, `bytecode` and `header` use the portable reader. Modern source
+  decompilation still uses the matching interpreter; existing CLI aliases
+  retain their behaviour.
+
 ### Fixed
+
+- Compilation uses the source filename suffix, not a string replacement of its
+  full path, and rejects output paths that would overwrite the source.
+- Legacy reconstruction preserves starred unpacking, mapping expansion,
+  generator `send()` values, import aliases, class decorators, conditional
+  iterables, loop and cleanup semantics, augmented writes and scoped deletion.
 
 - Python 3.9–3.15: restore the source, bytecode and behaviour of the reported
   `crash_test.py` (archived as `tests/repro/crash_stack.py`). Loop handler gaps

@@ -1,0 +1,6 @@
+{
+  "file": "legacy_spread_native.json.zlib",
+  "sha256": "2193e17ced5fc8de579942adbe9ef952aade09983143eadc93f70c91d7c211ee",
+  "case_count": 36,
+  "origin": "native CPython 3.5/3.6/3.7/3.8 spread programs"
+}

@@ -1,0 +1,6 @@
+{
+  "file": "switchback_native.json.zlib",
+  "sha256": "caefec477aa190075f23f54bc3b313a418014ff42e0dad1d3d654408305073f8",
+  "cases": 24,
+  "origin": "Native 3.5.4/3.6.8/3.7.9/3.8.10 compilers; source from switchback.py"
+}

@@ -1,19 +1,11 @@
-"""Run the whole suite:  embed_python/python-X.Y/python.exe tests/run.py  [--verbose]
+"""Run native 3.9--3.15 and portable/legacy checks, or just --portable-only.
 
-The corpus is ``.pyc`` files, and ``marshal`` has no cross-version
-compatibility, so a sample can only be read by the interpreter it was compiled
-for.  The corpus is not a single version either -- the syntax demos are 3.9,
-``prime.pyc`` is 3.12 -- so the runner fans out: one child process per version,
-each reading its own samples, recompiling the result with the same interpreter
-so the comparison is like-for-like, and round-tripping the source-only probes
-as well.  Results come back as JSON and the parent prints one report.
-
-The probes run at *every* version on purpose.  They are the only part of the
-corpus that can exercise each back end (3.9 through 3.15 all take different
-paths through the decompiler), and a probe that round-trips on one version can
-still be wrong on another.
+The modern back ends use native code objects, so their corpus fans out to
+matching interpreters and returns one combined report. The portable reader,
+CLI and archived legacy regressions run on the host without target interpreters.
 """
 
+import argparse
 import json
 import os
 import subprocess
@@ -24,13 +16,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tests import cases
 from tests.equivalence import version_of
+from decompiler_support.registry import NATIVE_SOURCE_VERSIONS as SUPPORTED_VERSIONS, interpreter_path
 
-VERBOSE = "--verbose" in sys.argv or "-v" in sys.argv
-
-#: Every bytecode version the repository ships a self-contained decompiler
-#: for.  The probes run at all of them; a sample only runs at the version that
-#: wrote its ``.pyc``.
-SUPPORTED_VERSIONS = ("3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15")
+PORTABLE_TEST_MODULES = (
+    "tests.test_portable_bytecode",
+    "tests.test_reader_traps_regression",
+    "tests.test_legacy_decompiler",
+    "tests.test_project_cli",
+    "tests.test_reader_graph",
+    "tests.test_legacy_spreads",
+    "tests.test_minefield",
+    "tests.test_switchback",
+    "tests.test_faultline",
+)
 
 #: Set in a child process: the bytecode version whose samples it owns.
 GROUP_ENV = "BYTECODE2CODE_TESTS_GROUP"
@@ -57,24 +55,28 @@ def _sample_versions() -> dict:
 
 def _interpreter_for(version: str):
     """Path to the embedded interpreter for *version*, or ``None``."""
-    path = os.path.join(cases.ROOT, "embed_python", "python-" + version,
-                        "python.exe")
+    path = interpreter_path(cases.ROOT, version)
     return path if os.path.isfile(path) else None
 
 
-def _run_group(version: str) -> int:
-    """Child entry point: round-trip *version*'s samples and the probes."""
+def _roundtrip_results(version: str):
+    """Run *version*'s native checks on its matching interpreter."""
     from tests import test_roundtrip
     from tests.test_modern_control_flow import run as run_modern_flow
     from tests.test_crash_regression import run as run_crash_checks
 
     names = [name for name, needed in _sample_versions().items()
              if needed == version]
-    results = (test_roundtrip.run_file_samples(names)
-               + test_roundtrip.run_probes()
-               + test_roundtrip.run_flow_probes()
-               + run_modern_flow()
-               + run_crash_checks())
+    return (test_roundtrip.run_file_samples(names)
+            + test_roundtrip.run_probes()
+            + test_roundtrip.run_flow_probes()
+            + run_modern_flow()
+            + run_crash_checks())
+
+
+def _run_group(version: str) -> int:
+    """Child entry point for a modern interpreter."""
+    results = _roundtrip_results(version)
     with open(os.environ[OUT_ENV], "w", encoding="utf-8") as handle:
         json.dump([result._asdict() for result in results], handle)
     return 0
@@ -93,16 +95,8 @@ def _collect(version: str, workdir: str, index: int):
     """Round-trip results for *version*, in this process when possible."""
     from tests import test_roundtrip
 
-    names = [name for name, needed in _sample_versions().items()
-             if needed == version]
     if version == _running_version():
-        from tests.test_modern_control_flow import run as run_modern_flow
-        from tests.test_crash_regression import run as run_crash_checks
-        return (test_roundtrip.run_file_samples(names)
-                + test_roundtrip.run_probes()
-                + test_roundtrip.run_flow_probes()
-                + run_modern_flow()
-                + run_crash_checks())
+        return _roundtrip_results(version)
 
     interpreter = _interpreter_for(version)
     if interpreter is None:
@@ -122,15 +116,34 @@ def _collect(version: str, workdir: str, index: int):
             % (version, completed.returncode,
                completed.stdout, completed.stderr)
         )
-        return []
+        return [test_roundtrip.Result('interpreter_worker', False,
+                                      ['exit %d: %s%s' % (completed.returncode, completed.stdout, completed.stderr)])]
     with open(out_path, encoding="utf-8") as handle:
         return [test_roundtrip.Result(**item) for item in json.load(handle)]
 
 
-def main() -> int:
+def _run_portable_suite(verbose: bool) -> int:
+    import unittest
+
+    print("=" * 60)
+    print("PORTABLE READER / LEGACY 3.5--3.8 (no target interpreters)")
+    print("=" * 60)
+    suite = unittest.defaultTestLoader.loadTestsFromNames(PORTABLE_TEST_MODULES)
+    result = unittest.TextTestRunner(stream=sys.stdout, verbosity=2 if verbose else 1).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
+def main(argv=None) -> int:
     group = os.environ.get(GROUP_ENV)
     if group:
         return _run_group(group)
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--verbose", "-v", action="store_true", help="show every diff and test name")
+    parser.add_argument("--portable-only", action="store_true", help="skip native interpreter fan-out")
+    args = parser.parse_args(argv)
+    if args.portable_only:
+        return _run_portable_suite(args.verbose)
 
     from tests import test_ast
 
@@ -168,10 +181,10 @@ def main() -> int:
                     continue
                 failed += 1
                 print("  %-24s DIFF" % result.name)
-                shown = result.diffs if VERBOSE else result.diffs[:2]
+                shown = result.diffs if args.verbose else result.diffs[:2]
                 for diff in shown:
                     print("      " + diff)
-                if not VERBOSE and len(result.diffs) > len(shown):
+                if not args.verbose and len(result.diffs) > len(shown):
                     print("      ... %d more" % (len(result.diffs) - len(shown)))
         return total - failed, total
 
@@ -203,7 +216,7 @@ def main() -> int:
             modern_total += 1
             modern_ok += bool(row.ok)
             print("  %-38s %s" % (row.name, 'OK' if row.ok else 'DIFF'))
-            for diff in row.diffs if VERBOSE else row.diffs[:2]:
+            for diff in row.diffs if args.verbose else row.diffs[:2]:
                 print("      " + diff)
     print("\n%d/%d checks passed" % (modern_ok, modern_total))
     failed += modern_total - modern_ok
@@ -222,7 +235,7 @@ def main() -> int:
             crash_total += 1
             crash_ok += bool(row.ok)
             print("  %-38s %s" % (row.name, 'OK' if row.ok else 'DIFF'))
-            for diff in row.diffs if VERBOSE else row.diffs[:2]:
+            for diff in row.diffs if args.verbose else row.diffs[:2]:
                 print("      " + diff)
     print("\n%d/%d checks passed" % (crash_ok, crash_total))
     failed += crash_total - crash_ok
@@ -238,10 +251,12 @@ def main() -> int:
             print("  %-24s structurally identical" % item.name)
         else:
             print("  %-24s %d differing lines" % (item.name, len(item.diff)))
-            if VERBOSE:
+            if args.verbose:
                 for line in item.diff:
                     print("      " + line)
 
+    print()
+    failed += _run_portable_suite(args.verbose)
     return 1 if failed else 0
 
 

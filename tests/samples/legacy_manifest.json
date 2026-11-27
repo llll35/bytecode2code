@@ -1,0 +1,47 @@
+{
+  "format": "zlib-compressed native oracle JSON",
+  "note": "Native compiled payloads are immutable fixtures, not schema simulations.",
+  "comparator_sha256": "57725e78270a25bafbd3f8c211092fe0788507545f6d10238b48f52aaa2ba957",
+  "files": [
+    {
+      "file": "legacy_py35.json.zlib",
+      "version": "3.5",
+      "patch": "3.5.4",
+      "sha256": "122241b9fd87dd4984f8a0133b5ec065f8b7309e6de3c2b51873ed5fb0a288be",
+      "pyc_count": 63,
+      "strict_ast_count": 20,
+      "code_object_count": 199,
+      "instruction_count": 3596
+    },
+    {
+      "file": "legacy_py36.json.zlib",
+      "version": "3.6",
+      "patch": "3.6.8",
+      "sha256": "9e60fb904aeb8baa7f7ef91b2a5eb0c0a5b77a29fd61fc66a5d6f15444370f51",
+      "pyc_count": 68,
+      "strict_ast_count": 23,
+      "code_object_count": 226,
+      "instruction_count": 4013
+    },
+    {
+      "file": "legacy_py37.json.zlib",
+      "version": "3.7",
+      "patch": "3.7.9",
+      "sha256": "6a49dd1ab03f6543dbea0302382a9d79e1ba1c0e788746a0951943bb2e0cc745",
+      "pyc_count": 69,
+      "strict_ast_count": 24,
+      "code_object_count": 229,
+      "instruction_count": 4057
+    },
+    {
+      "file": "legacy_py38.json.zlib",
+      "version": "3.8",
+      "patch": "3.8.10",
+      "sha256": "050d136e97c254deca357bbb4b98103a2cd37f8e711d4a7c2410fd9700b9f360",
+      "pyc_count": 73,
+      "strict_ast_count": 25,
+      "code_object_count": 239,
+      "instruction_count": 4199
+    }
+  ]
+}

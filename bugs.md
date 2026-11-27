@@ -1,8 +1,308 @@
 # 项目缺陷清单（bugs.md）
 
-> 最后更新：2026-11-14。状态含义：
+> 最后更新：2026-11-27。状态含义：
 > **已修复** / **部分修复** / **未修复** / **不适用**。
 > 复现与验证命令见文末。
+
+---
+
+## 2026-11-27 faultline：六轮旧版反编译压力测试（AQ）
+
+`faultline.py` 使用同一批合法源码，在 CPython 3.5–3.8 下先复现再验证。
+每轮修复前 **0/8**、修复后 **8/8**，改动集中在 `decompiler_support/legacy.py`：
+
+1. **嵌套星号解包**：递归读取 `UNPACK_SEQUENCE` 和 `UNPACK_EX`，保留星号槽位及单元素元组目标，避免漏掉整条赋值。
+2. **生成器 `yield` 表达式**：将恢复执行时 `send()` 提供的值保留在虚拟栈，由后续指令消费，不再提前输出独立 `yield` 语句。
+3. **导入别名**：同时读取 `IMPORT_NAME` 与绑定目标，区分各版本点号别名的取成员指令；重复导入不合并。
+4. **类装饰器**：类先留在栈上，待装饰器按原顺序应用并存入名称后再输出类定义，保留替换结果。
+5. **条件可迭代对象**：允许三元和短路表达式在 `GET_ITER` 汇合，并验证分支边界，避免将 `for` 误读成 `while`。
+6. **变量删除**：输出 `DELETE_GLOBAL`、`DELETE_DEREF` 对应的 `del`，沿用已有作用域识别区分全局、非局部和本地闭包单元。
+
+合计 **48/48** 个原生组合、**136** 次行为对照通过；旧语料 **273/273**，
+默认回归组 **48/48**。样本由 `tests/samples/faultline_manifest.json` 锁定，
+在 3.9–3.15 宿主上均可通过 `python -m unittest tests.test_faultline` 重放，
+不启动旧解释器。原生压力脚本只执行内置用例，行为对照有行数预算和子进程超时。
+
+---
+
+## 2026-11-27 switchback：异步循环与增强赋值（AP）
+
+新增 `switchback.py`，用自建合法程序和原生 3.5–3.8 编译器做两轮对照，
+不执行用户程序。每个用例比较 AST、原有 code-object 规则和有序行为日志。
+
+1. **`async for`：3/12 → 12/12。** 3.5–3.7 原先未读取耗尽分支，丢掉
+   `else`；3.8 的旧入口不接受复合目标，会把元组解包的异步循环误读成
+   `while True`，也未区分耗尽和 `break`。现在读取本循环的异常清理入口，
+   区分实际的正常/提前退出位置，并用同一套目标解析处理解包。
+2. **属性/下标增强赋值：0/12 → 12/12。** 已生成的 `+=` 未消费回写使用的
+   对象和键，导致后续并行赋值变成顺序赋值，甚至产生额外回写。现在在识别
+   出匹配的旋转和 `STORE_ATTR`/`STORE_SUBSCR` 后一起消费该组指令；
+   接收者、键、右值的求值顺序以及可变对象的别名都保留。
+
+修复限定在 `decompiler_support/legacy.py`。两轮共 **24/24** 个原生组合、
+**180** 次行为对照通过；旧版原生语料 **273/273**，默认便携组 **45/45**。
+新原生样本和预期行为由 `tests/samples/switchback_manifest.json` 锁定，
+`tests/test_switchback.py` 在 3.9–3.15 宿主上均通过，无需目标解释器。
+
+---
+
+## 2026-11-25 minefield：两轮非破坏性翻车样例与修复（AO）
+
+**状态：两轮合法输入复现、修复、回归完成。** 新增根目录 `minefield.py`，
+集中测试新共享后端最容易漏掉的表达式边界与控制流。不是恶意删文件脚本，
+不拿用户程序执行；测试源都是自建小程序。使用 D 盘已有 3.5–3.8 原生
+解释器作为编译/重编译 oracle，重建本身仍在当前宿主里执行。
+
+### 第一轮：字面量映射与重复 kwargs
+
+**基线 3/28，通过后 28/28。** `{**{'x': 1}}`、空/嵌套字典展开被压平，
+BUILD_MAP_UNPACK 与源码的 `**` 丢失。3.6–3.8 将 `target(**{'x': 1})`
+变成命名参数调用，更将 `target(x=1, **{'x': 2})` 变成不可编译的
+`target(x=1, x=2)`，把运行时重复键 TypeError 错读为语法错误。
+
+修复在 `decompiler_support/legacy.py` 的 map-unpack 与 expanded-call
+方法锚点：单映射保留整体 `**`；多个字面量保留独立边界，不能合并重复
+参数；无位置参数的 CALL_FUNCTION_EX 保留真实 kwargs 映射。
+原有 273 项源码比较和 36 项 star-literal 回归没有改规则或重新生成输入。
+
+### 第二轮：完整 while 条件图与求值次数
+
+第一批合法输入暴露 `while a and b:` → `while a: if b:`、混合条件完全
+丢失等真实行为差异；错误循环被预算异常拦住，没有让测试进程无限等待。
+同时识别到 3.8 的无 break `while/else` 与普通外部尾语句不可区分；因此
+新增真实 break 加强测试，重新记录完整基线，不宣称恢复不可还原的 AST。
+
+**加强后的基线 2/12，通过后 12/12，576 次行为观察。** 读取整份同一
+while 行的条件决策图，而不是第一个 POP_JUMP；消费所有 header guard 后
+才读循环体。3.8 的平坦 `and` 也恢复完整条件，不能被普通 body-if 吞掉。
+保留短路/真值对象调用顺序、else、continue、break 与 finally 事件。
+
+### 安全与验证
+
+- 合计 **40/40** 个原生版本/用例组合、**604** 次受限事件/结果/异常链
+  观察；在 **3.9 和 3.15 宿主**重建后分别交给原始 3.5–3.8 编译器重编译，
+  AST、原有 code-object 比较、行为事件全部相等。
+- 真值回调最多 16 次，源码执行行最多 1000 次；重建子进程最多 180 秒，
+  native oracle 最多 120 秒。预算、超时、缺解释器或缺结果必须失败，
+  不做 SKIP/空结果成功。
+- 原始输入单独归档为 `minefield_round1/2_native.json.zlib`，SHA-256
+  manifest 锁定；`tests/test_minefield.py` 5 项还验证追踪器恢复以及坏循环
+  能被中止。默认回归不启动历史解释器或下载它们。
+- 全量门禁 **263/263、77/77、18/18、56/56**；便携/源码/CLI 组
+  **42/42**；跨宿主适用单测 **316/316**；旧版原生 corpus **273/273**。
+  tripwire **98/98（2309 场景）**、ambush **70/70（2604 场景）**。
+- `prepare.py`、`tests/equivalence.py` 与既有 nightmare/tripwire/ambush 的
+  SHA-256 未变。原有 12 个 nightmare AST 差异仍保留，不冒充本轮修复。
+  输入/验证产物仅写 D 盘，没有本轮 C 盘下载。
+
+```powershell
+python minefield.py --round 1
+python minefield.py --round 2
+python minefield.py --json _scratch/minefield.json
+python -m unittest tests.test_minefield
+python -m tests.run
+```
+
+---
+
+## 2026-11-25 项目整理 + 三轮找 bug / 修 bug（AN）
+
+**状态：整理与三轮复现、修复、回归完成。**
+
+### 项目整理
+
+- 完整的共享源码兼容层移入 `decompiler_support/legacy.py`，版本、包名、
+  嵌入解释器路径统一到 `decompiler_support/registry.py`。3.5–3.8 的薄
+  适配器直接导入该包；根目录 `legacy_decompiler.py` 仅保留兼容导出。
+- 原生比对工具归入 `tests/oracles/`；旧脚本和旧模块导入仍有兼容入口。
+  `tests/__init__.py` 明确本项目的测试包，避免与外部同名测试包混淆。
+- `pyc_to_bytecode.py` 保持单文件，不依赖新支持包或测试 oracle。
+  7 个现代版本后端没有整文件覆盖；`old/`、用户复现脚本、原始样本保留。
+- 整理后先复核 **27/27** 单测和 **273/273** 原生旧版对照，作为三轮基线。
+
+### 第一轮：CLI 编译路径和输入文件安全
+
+**复现：6 项回归全部失败（5 failure + 1 error）。** 无扩展名源码经过
+`source_path.replace('.py', '.pyc')` 得到自身路径，实际被 `.pyc` 覆盖。
+父目录 `package.py` 也被错误改为 `package.pyc`；`--version` 缺值会偷偷
+使用默认解释器，未知版本返回错误的状态码；编译失败抛出父进程异常。
+
+**修复：** 仅用 `Path.with_suffix` 改文件后缀；输入/输出同路径或别名明确
+拒绝；argparse 验证版本和参数；捕获原生编译结果与语法错误，返回 CLI
+失败码，不再抛出父进程 traceback。`tests/test_project_cli.py` **6/6** 通过，
+包括确认源码逐字节未变。测试使用临时自建文件，没有拿用户源码复现覆盖。
+
+### 第二轮：slice 常量中的代码对象漏导出
+
+**复现：7 个合法原生 3.14/3.15 输入及共享引用回归均失败。** marshal
+能正确读取 slice 内的 CodeInfo，但 `walk_code` 只遍历 tuple/list/set/dict，
+漏过 slice 的 start/stop/step；JSON 的 code 引用 `id` 变成 null，隐藏代码
+没有独立指令表。frozendict 的 slice key 内嵌代码也同样漏掉。
+
+**修复：** 递归访问原生 slice/便携 SliceInfo 的三个字段，保持 seen 去重
+和稳定 `.start/.stop/.step` ID。`tests/test_reader_graph.py` **2/2** 通过，
+覆盖 7 个原生样本、嵌套容器、重复引用和回指根代码的循环。新输入存为
+独立 SHA-256 锁定的 `reader_graph_native.json.zlib`，没有改旧输入取绿。
+
+### 第三轮：字面量展开被抹掉
+
+**复现：原生 3.5–3.8 对照只有 3/36 通过。** 单输入 BUILD_*_UNPACK
+被当作普通元素合并，`[*()]` / `(*(1, 2),)` 的 `*` 消失，空 set 输出成
+`{}`（dict，存在真实行为差异）。3.6–3.8 的 `f(*tuple)` / `f(*list)` 又
+被还原成普通 CALL_FUNCTION，常量、指令和 AST 不等价。
+
+**修复：** 单输入 UNPACK opcode 是显式展开的证据，必须保留 Starred；
+没有 kwargs 的 CALL_FUNCTION_EX 也必须保留展开操作数，不能压平成普通
+参数。`tests/test_legacy_spreads.py` **2/2**、对应历史编译器的 AST、原有
+code-object 比较和行为对照 **36/36** 全部通过。原有旧版 **273/273** 仍通过。
+新增测试与原始 marshal 输入单独保存，旧 corpus/manifest 没有重生成。
+
+### 总回归
+
+- 全量 `python -m tests.run`：**263/263、77/77、18/18、56/56**；新的
+  便携/源码/CLI 组 **37/37**。
+- 跨宿主 3.8–3.15 的适用测试 **281/281**：3.8 为 22 项，3.9–3.15
+  各 37 项；不适用的旧版源码宿主没有冒充执行。
+- tripwire **98/98（2309 场景）**；ambush **70/70（2604 场景）**。
+- `prepare.py`、`tests/equivalence.py`、nightmare/tripwire/ambush 的原文件
+  SHA-256 与整理前一致，未改原始目录或比较规则。nightmare 的既有 12 个
+  AST 差异仍是旧缺陷，不作为本轮成功修复宣称。
+- 开发用临时文件与验证结果留在 **D 盘 `_scratch/`**，未新增 C 盘下载。
+
+```powershell
+python -m unittest tests.test_project_cli tests.test_reader_graph tests.test_legacy_spreads
+python -m tests.oracles.verify_legacy --interpreters embed_python/legacy_test_oracles --output _scratch/native_verify --existing-corpus
+python -m tests.run
+```
+
+---
+
+## 2026-11-24 单文件读取器 + 3.5–3.8 源码兼容层（AM）
+
+**状态：已实现；字节码读取与源码反编译的范围分开说明。**
+
+- `pyc_to_bytecode.py` 仍是一份独立 Python 3.8+ 文件，读取已知 CPython
+  **2.7、3.0–3.15** 格式，不调用目标解释器，不导入 marshal/dis/opcode/xdis，
+  不联网、不依赖仓库里的版本包。未知 magic 明确拒绝，不回退到宿主版本。
+- 新增 **3.5、3.6、3.7、3.8** 源码后端，用普通 Python **3.9+** 运行，
+  不需要匹配的嵌入解释器。四个版本目录只有薄适配器，共用
+  `legacy_decompiler.py` 与现有 3.9 AST 引擎，没有复制四份反编译器。
+- `main.py dis/disassemble/bytecode/header` 共用便携读取器；3.5–3.8 的
+  `decompile` 也直接消费 CodeInfo。**现有 3.9–3.15 源码后端仍走原生框架**，
+  不把“全版本 bytecode”误报为“全版本源码恢复不再需要目标解释器”。
+
+旧协议的主要适配点：
+
+1. 3.5 可变宽指令与 16-bit EXTENDED_ARG、打包的 positional/keyword 数量、
+   CALL_FUNCTION_VAR/KW 与 MAKE_CLOSURE/default/annotation 操作数。
+2. 3.5–3.7 显式 SETUP_LOOP/BREAK_LOOP/CONTINUE_LOOP 与 else 边界；
+   比较参数的 `exception-match` 标签修正为原生 `exception match`。
+3. 单份 END_FINALLY/WITH_CLEANUP 协议，不按 3.9 的双份 finally 复制解释。
+   3.8 CALL_FINALLY/POP_FINALLY、隐式哨兵与不可达的正常 POP_BLOCK 保留；
+   常量 return 在 POP_EXCEPT 后的载入不能被漏掉。
+4. BUILD_*_UNPACK、3.8 前 MAP_ADD 的 value/key 评估顺序、3.6 STORE_ANNOTATION。
+5. 老式 __aiter__ await、async for/comprehension、async generator；
+   comprehension 的隐式 await 不能再套一次源码 await。
+6. 宿主的新 AST type_params 不得改变旧目标的协议。普通 try/handler 尾部
+   的编译器 back edge 不再误打印成额外 continue。
+
+原生对照结果：**3.5 63/63、3.6 68/68、3.7 69/69、3.8 73/73，共 273/273**。
+一份宿主进程读取 **893 个 code object、15865 条指令**，逐项核对 native
+marshal/dis metadata 与参数/跳转/行号。全部输出再交给对应历史编译器编译，
+用原有 `tests/equivalence.py` 比较；该文件和旧压力语料没有修改。
+其中 **92 项** 另做严格原始 AST 与可执行行为对照，其余 **181 项** 沿用已有
+probe/flow 的 code-object 规则，不以放宽比较或跳过失败取绿。
+
+默认回归不下载或启动旧解释器：273 份原始 payload、native oracle 与已验证
+源码压缩为 `tests/samples/legacy_py35…38.json.zlib`（合计 258333 bytes），
+`legacy_manifest.json` 锁定 SHA-256。`tests/test_legacy_decompiler.py` 还关闭
+目标 marshal/dis/subprocess 调用，检查入口路由、未知 magic 和共用实现。
+`tests/run.py` 新增独立便携/旧版组；原生子进程失败现在返回失败记录，不能
+再被当成空结果跳过并显示成功。
+
+跨宿主验证：便携读取器在 **3.8–3.15** 通过；源码/入口/陷阱测试在
+**3.9–3.15** 通过，合计 **203/203** 个单测。还在 3.15 宿主下再次用原生
+3.5–3.8 编译器复核全部 **273/273** 个输出。用户的 3 个真实 3.8 .pyc
+也逐项做原生 code-object 比较，全部零差异，未执行输入程序。
+现有门禁仍为 **263/263、77/77、18/18、56/56**，新增便携组 **27/27**；
+tripwire **98/98（2309 场景）**、ambush **70/70（2604 场景）**。
+nightmare 保持原基线 **82/94**，原有 12 个 AST 差异没有隐藏或改判为通过。
+
+开发用官方旧版包和验证文件保存在 **D 盘**的
+`embed_python/legacy_test_oracles/`、`_scratch/`。本轮先前写入 C 盘的四份
+下载包已迁走；未修改 `prepare.py`，未改动用户 `D:\build\test-pyc` 原始目录。
+
+```powershell
+python pyc_to_bytecode.py module.pyc --json
+python main.py bytecode module315.pyc --raw -o module.bytecode
+python main.py decompile module35.pyc
+python main.py decompile module38.pyc
+python tests/test_legacy_decompiler.py
+python -m tests.run
+```
+
+---
+
+## 2026-11-14 单文件、跨目标版本的 .pyc → bytecode（AL）
+
+**状态：独立实现与验证完成；不承诺未知未来格式。** 新增单文件
+`pyc_to_bytecode.py`，用当前 Python 3.8+ 读取已知 CPython **2.7、3.0–3.15**
+格式，运行时不导入 marshal/dis/opcode/xdis，不构造宿主 `types.CodeType`，
+不联网、不启动或查找目标版本解释器、不依赖 `pyNNDecompiler`。
+复制这一个文件到空目录也能读取 3.15 样本。
+
+实现采用一份 header/marshal/instruction 解码流程与内置版本数据表，而不是
+17 份 reader。opcode 数字、参数类别、cache 数与特殊常量表压缩成静态 JSON
+放在同一文件中；只解压数据，不执行数据中的代码。开发阶段使用本机历史
+opcode 资料与原生解释器生成对照，成品没有这些依赖。
+
+覆盖：
+
+- 正确 magic 与 8/12/16 字节 header、PEP 552 时间戳/源 hash。
+- 旧版 code layout、3.8 posonly、3.11 localsplus/qualname/exception table。
+- marshal 的数值、bytes/Unicode、容器、字符串与对象引用、嵌套 CodeInfo；
+  3.14 slice 与 3.15 marshal-v6 frozendict 使用便携表示，不依赖新宿主内建。
+- 3.6 前可变宽指令、wordcode、EXTENDED_ARG、3.10 指令单位跳转、3.12 后
+  cache-relative 跳转、deopt 数据、合并 fast 指令、closure 与 localsplus 名字。
+- 各版比较/全局名/属性参数位、BINARY_OP、intrinsic、LOAD_SPECIAL、
+  LOAD_COMMON_CONSTANT；3.15 RESUME/GET_ITER/CALL_FUNCTION_EX 的缓存也保留。
+- 旧 lnotab、3.10 行范围、PEP 657 行列跨度、3.11+ 异常表；不混用两种
+  varint 的大小端。文本、包含嵌套代码的 JSON，以及主模块 co_code 原始导出。
+
+`pyc_to_bytecode.py` 保持独立：`main.py` 的 `dis`、`disassemble`、`header`
+仍按原框架在匹配版本的嵌入解释器中重跑，`decompile` 也仍使用对应后端。
+这样两条路径可以互相对照；只读取 bytecode 且不需要目标解释器时，用
+`pyc_to_bytecode.py`。不能将“跨版本读取 bytecode”误报为已统一源码重建。
+
+`tests/test_portable_bytecode.py` **13 项 × 7 宿主解释器 = 91/91** 通过。
+`embed_python/python-3.9…3.15` 同时精简为 10 个文件、每个约 7–13 MB 的
+最小嵌入包（保留 `asyncio` 测试所需的 `select`/`_socket`/`_overlapped`），
+不再包含 `Lib/`、pip、未使用的扩展与 `pythonw.exe`；全量门禁仍为
+**263/263、77/77、18/18、56/56**。
+测试包含全部 17 种 code/header schema、当前原生 oracle、EXTENDED_ARG、
+cache、原始异版本样本、关闭 native helpers 后读取、空目录单文件执行、
+slice/frozendict、引用与错误/资源限制。开发验证还包括：
+
+- 一次 3.9 进程逐项比对原生 3.9–3.15 的 **79 个 code object、17719 条
+  指令**：metadata、argval/目标、行列位置与 exception table 全部一致。
+- 仅用当前 Python 读取仓库与用户目录中的 **27 个真实 .pyc、604 个代码
+  对象、20745 条指令**，覆盖 3.8–3.15；真实 3.8 对象 metadata 另行核对。
+- 2.7–3.7 的验证是明确标注的格式 schema fixtures，不宣称已安装并运行
+  所有历史编译器。旧门禁仍为 **263/263、77/77、18/18、56/56**。
+
+边界：只支持表内已知 CPython release magic（包括 3.5.2 的 3351），
+未知开发版、未来 magic 与 PyPy/Graal/RustPython 等其它格式明确报错。
+代码仅为数据，不执行输入程序；异常的递归不可变容器引用也明确拒绝。
+文件、对象、引用、嵌套、integer digit 与 EXTENDED_ARG 长度均有限制。
+`prepare.py` 与旧源码/字节码比较规则未修改。
+
+```powershell
+python pyc_to_bytecode.py D:\build\test-pyc\py315\t315c.pyc
+python pyc_to_bytecode.py D:\build\test-pyc\py315\t315c.pyc --json
+python pyc_to_bytecode.py module.pyc --raw -o module.bytecode
+python pyc_to_bytecode.py --versions
+python tests/test_portable_bytecode.py
+```
 
 ---
 

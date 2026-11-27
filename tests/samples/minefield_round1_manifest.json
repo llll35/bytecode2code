@@ -1,0 +1,8 @@
+{
+  "round": 1,
+  "file": "minefield_round1_native.json.zlib",
+  "sha256": "f702d2dba43a2fb613b2704608a5494d464a51d925d2f13649c42bfa551fb3aa",
+  "case_count": 28,
+  "observation_count": 28,
+  "origin": "native CPython 3.5/3.6/3.7/3.8, immutable original payloads"
+}

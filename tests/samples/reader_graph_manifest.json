@@ -1,0 +1,6 @@
+{
+  "file": "reader_graph_native.json.zlib",
+  "sha256": "4f86969f988a383339cc9e5b4881a31dc508394c1353a70b14427952502afd29",
+  "case_count": 7,
+  "origin": "native CPython 3.14/3.15 data-only programs"
+}

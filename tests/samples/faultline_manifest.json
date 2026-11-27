@@ -1,0 +1,12 @@
+{
+  "file": "faultline_native.json.zlib",
+  "sha256": "fa8b2cd6bf4198789c2924ee298468ccd8ffcb85db25fd0677db9259c7ab0ab3",
+  "cases": 48,
+  "compilers": {
+    "3.5": "3.5.4",
+    "3.6": "3.6.8",
+    "3.7": "3.7.9",
+    "3.8": "3.8.10"
+  },
+  "origin": "Native .pyc and behaviour; source from faultline.py"
+}
