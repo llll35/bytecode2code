@@ -23,6 +23,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- CPython 3.9–3.15: keep tuple, singleton and starred bindings in `with` and
+  `async with`, and preserve source returns reached when a manager suppresses
+  an error. Add the `handoff.py` cross-version stress driver.
 - Compilation uses the source filename suffix, not a string replacement of its
   full path, and rejects output paths that would overwrite the source.
 - Legacy reconstruction preserves starred unpacking, mapping expansion,

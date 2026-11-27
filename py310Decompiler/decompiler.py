@@ -6272,6 +6272,31 @@ class Decompiler:
         "SETUP_FINALLY", "SETUP_WITH", "JUMP_ABSOLUTE", "JUMP_FORWARD",
     )
 
+    def _parse_with_target(self, instructions, start, end):
+        """Read the binding of the value returned by __enter__ or __aenter__."""
+        if start >= end:
+            return None, start
+        ins = instructions[start]
+        if ins.opname in self._STORE_OPS:
+            return ASTNode.make_Name(str(ins.argval), ast.Store()), start + 1
+        count = ins.arg or 0
+        if ins.opname == "UNPACK_EX":
+            star = count & 0xff
+            count = star + 1 + (count >> 8)
+        elif ins.opname == "UNPACK_SEQUENCE":
+            star = -1
+        else:
+            return None, start
+        if not 0 <= count <= end - start - 1:
+            return None, start
+        elements, after = [], start + 1
+        for index in range(count):
+            target, after = self._parse_with_target(instructions, after, end)
+            if target is None:
+                return None, start
+            elements.append(ast.Starred(value=target, ctx=ast.Store()) if index == star else target)
+        return ast.Tuple(elts=elements, ctx=ast.Store()), after
+
     def _process_with(
         self,
         instr: Instruction,
@@ -6297,16 +6322,8 @@ class Decompiler:
         pop_idx = self._find_pop_block(instructions, idx, target)
         if pop_idx <= idx or pop_idx > handler_start_idx:
             return 1
-        body_start = idx + 1
+        optional_vars, body_start = self._parse_with_target(instructions, idx + 1, pop_idx)
         body_stack: List[ast.expr] = []
-        optional_vars: Optional[ast.expr] = None
-        if instructions[body_start].opname in (
-            "STORE_FAST", "STORE_NAME", "STORE_DEREF", "STORE_GLOBAL"
-        ):
-            optional_vars = ASTNode.make_Name(
-                str(instructions[body_start].argval), ast.Store()
-            )
-            body_start += 1
         self._hide_teardown_copies(instructions, body_start, pop_idx)
         body = self._emit_statements(
             code, instructions, is_module=False, start=body_start, end=pop_idx,
@@ -6349,9 +6366,8 @@ class Decompiler:
                 body.pop()
             if getattr(code, "co_name", None) != "<module>":
                 body.append(ast.Return(value=returned))
-            # A ``return`` leaves the function, so the block's own exception
-            # handler is unreachable and the enclosing range must resume past
-            # it rather than at its ``WITH_EXCEPT_START``.
+            # Skip generated cleanup, but retain the path taken when __exit__
+            # suppresses an error while binding or evaluating the return value.
             merge_idx = self._find_with_handler_end(instructions, handler_start_idx)
         elif abrupt is not None:
             # ``break``/``continue`` leave through the block teardown, so the
@@ -6552,12 +6568,23 @@ class Decompiler:
     def _find_with_handler_end(
         self, instructions: List[Instruction], handler_start_idx: int
     ) -> int:
-        """Index just past a ``with`` block's compiler-generated exception handler.
-
-        The handler ends with the jump back to the enclosing loop, which is the
-        only unconditional transfer in it; the ``RERAISE`` in the middle belongs
-        to the ``WITH_EXCEPT_START`` protocol.
-        """
+        """Resume after the exception stack has been drained on suppression."""
+        if (handler_start_idx < len(instructions)
+                and instructions[handler_start_idx].opname == "WITH_EXCEPT_START"):
+            guard = handler_start_idx + 1
+            if [ins.opname for ins in instructions[guard:guard + 3]] == [
+                "GET_AWAITABLE", "LOAD_CONST", "YIELD_FROM",
+            ]:
+                guard += 3
+            if [ins.opname for ins in instructions[guard:guard + 2]] == ["POP_JUMP_IF_TRUE", "RERAISE"]:
+                start = self._find_target_idx(instructions, self._jump_target(instructions[guard]))
+                drain = ["POP_TOP", "POP_TOP", "POP_TOP", "POP_EXCEPT", "POP_TOP"]
+                after = start + len(drain)
+                if start > guard and [ins.opname for ins in instructions[start:after]] == drain:
+                    if (after < len(instructions)
+                            and instructions[after].opname in ("JUMP_ABSOLUTE", "JUMP_FORWARD")):
+                        return after + 1  # Compiler transfer at the end of the handler.
+                    return after
         for i in range(handler_start_idx, len(instructions)):
             if instructions[i].opname in (
                 "JUMP_ABSOLUTE", "JUMP_FORWARD", "RETURN_VALUE", "RETURN_CONST"

@@ -571,6 +571,10 @@ class Decompiler310(_BaseDecompiler):
         cleanup_end = self._find_with_cleanup_end(instructions, handler_start)
         if merge >= handler_start or cleanup_end is None:
             return consumed
+        if idx + consumed == cleanup_end:
+            # The base reader already consumed the exception cleanup. The
+            # real suppression continuation starts here, not a duplicate.
+            return consumed
         tail_end = self._find_with_tail_end(instructions, merge, handler_start)
         if tail_end < handler_start:
             self._handled_ranges.append((tail_end, handler_start))

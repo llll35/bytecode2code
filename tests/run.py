@@ -64,6 +64,7 @@ def _roundtrip_results(version: str):
     from tests import test_roundtrip
     from tests.test_modern_control_flow import run as run_modern_flow
     from tests.test_crash_regression import run as run_crash_checks
+    from tests.test_with_binding_regression import run as run_with_bindings
 
     names = [name for name, needed in _sample_versions().items()
              if needed == version]
@@ -71,7 +72,8 @@ def _roundtrip_results(version: str):
             + test_roundtrip.run_probes()
             + test_roundtrip.run_flow_probes()
             + run_modern_flow()
-            + run_crash_checks())
+            + run_crash_checks()
+            + run_with_bindings())
 
 
 def _run_group(version: str) -> int:
@@ -85,10 +87,12 @@ def _run_group(version: str) -> int:
 #: Results for a probe whose name starts with this prefix are reported in their
 #: own section, so adding control-flow cases never moves the headline figure.
 FLOW_PREFIX = "flow_"
-
-
-def _is_flow(result) -> bool:
-    return result.name.startswith(FLOW_PREFIX)
+NATIVE_CHECK_SECTIONS = (
+    ("modern_", "COMBINED CONTROL FLOW  (3.11--3.13 structure, regions, behaviour)"),
+    ("crash_", "CRASH REGRESSION  (3.9--3.15 stack, cleanup, short-circuit evaluation)"),
+    ("with_binding_", "WITH BINDINGS  (3.9--3.15 unpacking and exception suppression)"),
+)
+DETAILED_PREFIXES = (FLOW_PREFIX,) + tuple(prefix for prefix, _ in NATIVE_CHECK_SECTIONS)
 
 
 def _collect(version: str, workdir: str, index: int):
@@ -120,6 +124,28 @@ def _collect(version: str, workdir: str, index: int):
                                       ['exit %d: %s%s' % (completed.returncode, completed.stdout, completed.stderr)])]
     with open(out_path, encoding="utf-8") as handle:
         return [test_roundtrip.Result(**item) for item in json.load(handle)]
+
+
+def _report_results(collected, *, verbose: bool, prefix: str = "", exclude=(), width=38):
+    """Print one native result family and return its (passed, total) count."""
+    passed = total = 0
+    for version, results in collected:
+        rows = [row for row in results
+                if row.name.startswith(prefix) and not row.name.startswith(exclude)]
+        if not rows:
+            continue
+        print("\n-- Python %s --" % version)
+        for row in rows:
+            total += 1
+            passed += bool(row.ok)
+            print("  %-*s %s" % (width, row.name, "OK" if row.ok else "DIFF"))
+            if not row.ok:
+                shown = row.diffs if verbose else row.diffs[:2]
+                for diff in shown:
+                    print("      " + diff)
+                if len(row.diffs) > len(shown):
+                    print("      ... %d more" % (len(row.diffs) - len(shown)))
+    return passed, total
 
 
 def _run_portable_suite(verbose: bool) -> int:
@@ -164,81 +190,29 @@ def main(argv=None) -> int:
         for index, version in enumerate(ordered):
             collected.append((version, _collect(version, workdir, index)))
 
-    def _report(include_flow: bool):
-        """Print one section; returns ``(ok, total)`` for it."""
-        total = 0
-        failed = 0
-        for version, results in collected:
-            rows = [r for r in results if _is_flow(r) == include_flow
-                    and not r.name.startswith(('modern_', 'crash_'))]
-            if not rows:
-                continue
-            print("\n-- Python %s --" % version)
-            for result in rows:
-                total += 1
-                if result.ok:
-                    print("  %-24s OK" % result.name)
-                    continue
-                failed += 1
-                print("  %-24s DIFF" % result.name)
-                shown = result.diffs if args.verbose else result.diffs[:2]
-                for diff in shown:
-                    print("      " + diff)
-                if not args.verbose and len(result.diffs) > len(shown):
-                    print("      ... %d more" % (len(result.diffs) - len(shown)))
-        return total - failed, total
-
-    ok, total = _report(include_flow=False)
+    ok, total = _report_results(collected, exclude=DETAILED_PREFIXES, verbose=args.verbose, width=24)
     print("\n%d/%d identical" % (ok, total))
 
     print()
     print("=" * 60)
     print("CONTROL FLOW  (block-boundary corpus, the reconstruction gate)")
     print("=" * 60)
-    flow_ok, flow_total = _report(include_flow=True)
+    flow_ok, flow_total = _report_results(collected, prefix=FLOW_PREFIX, verbose=args.verbose, width=24)
     print("\n%d/%d identical" % (flow_ok, flow_total))
     failed = (total - ok) + (flow_total - flow_ok)
 
-    print()
-    print("=" * 60)
-    print("COMBINED CONTROL FLOW  (3.11--3.13 structure, regions, behaviour)")
-    print("=" * 60)
-    from tests.control_flow_cases import INPUTS, SOURCES
-    print("%d scenarios, %d inputs each, compiled independently per target version"
-          % (len(SOURCES), len(INPUTS)))
-    modern_total = modern_ok = 0
-    for version, results in collected:
-        rows = [row for row in results if row.name.startswith('modern_')]
-        if not rows:
-            continue
-        print("\n-- Python %s --" % version)
-        for row in rows:
-            modern_total += 1
-            modern_ok += bool(row.ok)
-            print("  %-38s %s" % (row.name, 'OK' if row.ok else 'DIFF'))
-            for diff in row.diffs if args.verbose else row.diffs[:2]:
-                print("      " + diff)
-    print("\n%d/%d checks passed" % (modern_ok, modern_total))
-    failed += modern_total - modern_ok
-
-    print()
-    print("=" * 60)
-    print("CRASH REGRESSION  (3.9--3.15 stack, cleanup, short-circuit evaluation)")
-    print("=" * 60)
-    crash_total = crash_ok = 0
-    for version, results in collected:
-        rows = [row for row in results if row.name.startswith('crash_')]
-        if not rows:
-            continue
-        print("\n-- Python %s --" % version)
-        for row in rows:
-            crash_total += 1
-            crash_ok += bool(row.ok)
-            print("  %-38s %s" % (row.name, 'OK' if row.ok else 'DIFF'))
-            for diff in row.diffs if args.verbose else row.diffs[:2]:
-                print("      " + diff)
-    print("\n%d/%d checks passed" % (crash_ok, crash_total))
-    failed += crash_total - crash_ok
+    for prefix, title in NATIVE_CHECK_SECTIONS:
+        print()
+        print("=" * 60)
+        print(title)
+        print("=" * 60)
+        if prefix == "modern_":
+            from tests.control_flow_cases import INPUTS, SOURCES
+            print("%d scenarios, %d inputs each, compiled independently per target version"
+                  % (len(SOURCES), len(INPUTS)))
+        ok, total = _report_results(collected, prefix=prefix, verbose=args.verbose)
+        print("\n%d/%d checks passed" % (ok, total))
+        failed += total - ok
 
     print()
     print("=" * 60)

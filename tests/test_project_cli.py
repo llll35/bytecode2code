@@ -116,6 +116,31 @@ class ProjectEntrypointTests(unittest.TestCase):
             self.assertEqual(run.main(['--portable-only', '-v']), 1)
         suite.assert_called_once_with(True)
 
+    def test_native_binding_results_are_counted_separately(self):
+        from tests import run, test_ast
+        from tests.test_roundtrip import Result
+
+        rows = [Result('round_trip', True, []), Result('flow_loop', True, []),
+                Result('modern_loop', True, []), Result('crash_return', True, []),
+                Result('with_binding_pair', False, ['binding changed'])]
+        with mock.patch.dict(run.os.environ, {run.GROUP_ENV: ''}), \
+                mock.patch.object(run, 'SUPPORTED_VERSIONS', ('3.9',)), \
+                mock.patch.object(run, '_sample_versions', return_value={}), \
+                mock.patch.object(run, '_interpreter_for', return_value='python.exe'), \
+                mock.patch.object(run, '_collect', return_value=rows), \
+                mock.patch.object(test_ast, 'run', return_value=[]), \
+                mock.patch.object(run, '_run_portable_suite', return_value=0), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(run.main([]), 1)
+
+        before, bindings = out.getvalue().split('WITH BINDINGS', 1)
+        self.assertNotIn('with_binding_pair', before)
+        self.assertEqual(before.count('1/1 identical'), 2)
+        self.assertEqual(before.count('1/1 checks passed'), 2)
+        self.assertIn('with_binding_pair', bindings)
+        self.assertIn('binding changed', bindings)
+        self.assertIn('0/1 checks passed', bindings)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

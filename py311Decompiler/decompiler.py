@@ -6473,6 +6473,35 @@ class Decompiler:
         "SETUP_FINALLY", "SETUP_WITH", "JUMP_ABSOLUTE", "JUMP_FORWARD",
     )
 
+    def _parse_with_target(self, instructions, start, end):
+        """Read the binding of the value returned by __enter__ or __aenter__."""
+        index = start
+        # The rewriter can retain EXTENDED_ARG even though arg is combined.
+        while index < end and instructions[index].opname == "EXTENDED_ARG":
+            index += 1
+        if index >= end:
+            return None, start
+        ins = instructions[index]
+        if ins.opname in self._STORE_OPS:
+            return ASTNode.make_Name(str(ins.argval), ast.Store()), index + 1
+        count = ins.arg or 0
+        if ins.opname == "UNPACK_EX":
+            star = count & 0xff
+            count = star + 1 + (count >> 8)
+        elif ins.opname == "UNPACK_SEQUENCE":
+            star = -1
+        else:
+            return None, start
+        if not 0 <= count <= end - index - 1:
+            return None, start
+        elements, after = [], index + 1
+        for slot in range(count):
+            target, after = self._parse_with_target(instructions, after, end)
+            if target is None:
+                return None, start
+            elements.append(ast.Starred(value=target, ctx=ast.Store()) if slot == star else target)
+        return ast.Tuple(elts=elements, ctx=ast.Store()), after
+
     def _process_with(
         self,
         instr: Instruction,
@@ -6498,16 +6527,8 @@ class Decompiler:
         pop_idx = self._find_pop_block(instructions, idx, target)
         if pop_idx <= idx or pop_idx > handler_start_idx:
             return 1
-        body_start = idx + 1
+        optional_vars, body_start = self._parse_with_target(instructions, idx + 1, pop_idx)
         body_stack: List[ast.expr] = []
-        optional_vars: Optional[ast.expr] = None
-        if instructions[body_start].opname in (
-            "STORE_FAST", "STORE_NAME", "STORE_DEREF", "STORE_GLOBAL"
-        ):
-            optional_vars = ASTNode.make_Name(
-                str(instructions[body_start].argval), ast.Store()
-            )
-            body_start += 1
         self._hide_teardown_copies(instructions, body_start, pop_idx)
         if (handler_start_idx < len(instructions)
                 and instructions[handler_start_idx].opname == "WITH_EXCEPT_START"

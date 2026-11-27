@@ -1775,6 +1775,12 @@ class Rewriter(object):
             index += 1
         if copy != before:
             return None
+        # Equal instructions can still be distinct source returns: a return
+        # inside the with and one after suppression may return the same value.
+        line = getattr(getattr(raw_list[run[-1]], 'positions', None), 'lineno', None)
+        copy_line = getattr(getattr(raw_list[index - 1], 'positions', None), 'lineno', None)
+        if line is not None and copy_line is not None and line != copy_line:
+            return None
         return index
 
     def _analyse_try(self):

@@ -152,6 +152,7 @@ py38Decompiler/
 reader_traps.py         standalone reader stress driver
 nightmare.py            source reconstruction stress driver; includes known differences
 tripwire.py, ambush.py  modern pattern and control-flow stress drivers
+handoff.py              sync/async context-manager binding and suppression stress driver
 minefield.py, switchback.py, faultline.py  legacy source reconstruction stress drivers
 
 py39Decompiler/         the 3.9 back end, and the shape every other one targets
@@ -284,6 +285,18 @@ mixed tests; flat chains and value expressions retain their existing readers.
 python ambush.py --version 3.12 --verbose
 python ambush.py --json ambush-results.json
 embed_python/python-3.14/python.exe tests/test_ambush_regression.py
+```
+
+`python handoff.py` exercises tuple and starred targets in `with` and `async with`
+on CPython 3.9–3.15, including unpacking errors that the manager suppresses.
+It checks the AST, recompiled instructions and ordered behavior (35 cases,
+945 observations). The native gate in `tests/run.py` reports these cases in a
+separate **WITH BINDINGS** section. To focus on one case or run the whole group
+on a single interpreter:
+
+```powershell
+python handoff.py --version 3.12 --case nested_star -v
+embed_python/python-3.12/python.exe tests/test_with_binding_regression.py
 ```
 
 The original failing files from `D:\build\test-pyc` are archived byte-for-byte
